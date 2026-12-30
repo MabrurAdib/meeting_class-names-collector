@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="Offline-capable Progressive Web App to extract unique participant names from Zoom and Google Meet screenshots using local OCR.">
+  <meta name="theme-color" content="#0f5c6e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>MeetNames OCR — Offline Participant Extractor</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Sticky Header -->
+    <header class="top-bar">
+      <div class="brand">
+        <img src="./icon-192.png" alt="MeetNames OCR icon" class="brand-icon" width="32" height="32">
+        <div class="brand-text">
+          <h1 class="brand-title">MeetNames OCR</h1>
+          <span class="brand-sub" id="storage-subtitle">Local IndexedDB</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button type="button" id="btn-offline-cache" class="status-pill" aria-label="Offline OCR cache status" title="Tap to cache OCR engine for offline use">
+          <span class="status-dot" id="offline-dot"></span>
+          <span id="offline-label">Cache OCR</span>
+        </button>
+        <button type="button" id="btn-theme-toggle" class="icon-btn" aria-label="Toggle dark or light theme" title="Toggle theme">
+          <svg id="theme-icon-moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <svg id="theme-icon-sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="5"/>
+            <line x1="12" y1="1" x2="12" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="23"/>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+            <line x1="1" y1="12" x2="3" y2="12"/>
+            <line x1="21" y1="12" x2="23" y2="12"/>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- Upload Section -->
+      <section class="card upload-card" aria-labelledby="upload-heading">
+        <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-controls="file-input" aria-label="Upload Zoom or Google Meet screenshots">
+          <input type="file" id="file-input" accept="image/*" multiple hidden>
+          <div class="dropzone-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </div>
+          <div class="dropzone-copy">
+            <h2 id="upload-heading" class="dropzone-title">Add meeting screenshots</h2>
+            <p class="dropzone-desc">Tap to select multiple Zoom or Google Meet images, or drop them here. Saved privately on this device.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- OCR Settings & Sequential Progress -->
+      <section class="card ocr-card" aria-labelledby="ocr-heading">
+        <div class="section-header compact">
+          <h2 id="ocr-heading" class="section-title">OCR Options</h2>
+          <span class="hint-text" id="ocr-engine-hint">Sequential single-worker</span>
+        </div>
+
+        <div class="toggle-grid">
+          <label class="toggle-chip">
+            <input type="checkbox" id="opt-grayscale" checked>
+            <span class="chip-track" aria-hidden="true"></span>
+            <span class="chip-label">Grayscale</span>
+          </label>
+          <label class="toggle-chip">
+            <input type="checkbox" id="opt-upscale" checked>
+            <span class="chip-track" aria-hidden="true"></span>
+            <span class="chip-label">Upscale 1.5×</span>
+          </label>
+          <label class="toggle-chip">
+            <input type="checkbox" id="opt-invert">
+            <span class="chip-track" aria-hidden="true"></span>
+            <span class="chip-label">Invert Dark Mode</span>
+          </label>
+        </div>
+
+        <!-- Live Progress Area -->
+        <div class="progress-panel" id="progress-panel" hidden>
+          <div class="progress-row">
+            <span class="progress-title" id="progress-title">Preparing OCR worker…</span>
+            <span class="progress-pct" id="progress-pct">0%</span>
+          </div>
+          <div class="progress-bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-track">
+            <div class="progress-bar-fill" id="progress-bar-fill"></div>
+          </div>
+          <div class="progress-footer">
+            <span class="progress-sub" id="progress-sub">Initializing local engine…</span>
+            <button type="button" id="btn-cancel-scan" class="btn-link-danger">Cancel</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Batch Screenshots Grid -->
+      <section class="card batch-card" aria-labelledby="batch-heading">
+        <div class="section-header">
+          <div class="section-title-group">
+            <h2 id="batch-heading" class="section-title">Screenshots</h2>
+            <span class="count-badge" id="batch-count-badge">0</span>
+          </div>
+          <div class="section-actions">
+            <button type="button" id="btn-compile-from-scans" class="btn btn-ghost btn-sm" title="Rebuild list from saved OCR results" hidden>
+              Rebuild List
+            </button>
+            <button type="button" id="btn-clear-batch" class="btn btn-ghost-danger btn-sm" disabled>
+              Clear Batch
+            </button>
+          </div>
+        </div>
+
+        <div id="batch-empty" class="empty-state">
+          <p class="empty-title">No screenshots in this batch yet</p>
+          <p class="empty-sub">Upload one or more participant lists to crop, mask avatars/icons, and scan offline.</p>
+        </div>
+
+        <div id="batch-grid" class="batch-grid" aria-live="polite"></div>
+      </section>
+
+      <!-- Compiled Names Output Card -->
+      <section class="card names-card" aria-labelledby="names-heading">
+        <div class="section-header">
+          <div class="section-title-group">
+            <h2 id="names-heading" class="section-title">Compiled Names</h2>
+            <span class="count-badge accent" id="name-count-badge">0 names</span>
+          </div>
+          <span class="hint-text">Editable · 1 per line</span>
+        </div>
+
+        <div class="utility-bar" role="toolbar" aria-label="Name list actions">
+          <button type="button" id="btn-copy-list" class="btn btn-primary btn-sm">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+            </svg>
+            <span>Copy List</span>
+          </button>
+          <button type="button" id="btn-sort-names" class="btn btn-secondary btn-sm">Sort A–Z</button>
+          <button type="button" id="btn-dedupe-names" class="btn btn-secondary btn-sm">Dedupe</button>
+          <button type="button" id="btn-clear-names" class="btn btn-ghost-danger btn-sm">Clear</button>
+        </div>
+
+        <label for="names-textarea" class="sr-only">Compiled participant names</label>
+        <textarea
+          id="names-textarea"
+          class="names-textarea"
+          rows="10"
+          spellcheck="false"
+          placeholder="Scanned participant names will appear here, one per line.&#10;&#10;Common tags like (Host), (Co-host), (Me), and stray icons are stripped automatically."
+        ></textarea>
+      </section>
+    </main>
+
+    <!-- One-Handed Sticky Bottom Action Bar -->
+    <nav class="bottom-bar" aria-label="Quick actions">
+      <button type="button" id="bottom-add-btn" class="bottom-btn">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+          <line x1="12" y1="8" x2="12" y2="16"/>
+          <line x1="8" y1="12" x2="16" y2="12"/>
+        </svg>
+        <span>Add</span>
+      </button>
+
+      <button type="button" id="bottom-scan-btn" class="bottom-btn primary">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 7V5a2 2 0 0 1 2-2h2"/>
+          <path d="M17 3h2a2 2 0 0 1 2 2v2"/>
+          <path d="M21 17v2a2 2 0 0 1-2 2h-2"/>
+          <path d="M7 21H5a2 2 0 0 1-2-2v-2"/>
+          <line x1="7" y1="12" x2="17" y2="12"/>
+        </svg>
+        <span id="bottom-scan-label">Scan Batch</span>
+      </button>
+
+      <button type="button" id="bottom-copy-btn" class="bottom-btn">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+        </svg>
+        <span>Copy</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Full-Screen Crop & Non-Destructive Mask Editor Modal -->
+  <div class="modal-backdrop" id="editor-modal" hidden role="dialog" aria-modal="true" aria-labelledby="editor-title">
+    <div class="editor-sheet">
+      <header class="editor-header">
+        <button type="button" id="editor-close-btn" class="icon-btn" aria-label="Close editor">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+        <div class="editor-title-wrap">
+          <h2 id="editor-title" class="editor-title">Edit Screenshot</h2>
+          <span id="editor-meta" class="editor-meta">0 × 0 px</span>
+        </div>
+        <button type="button" id="editor-done-btn" class="btn btn-primary btn-sm">Done</button>
+      </header>
+
+      <!-- Mode Switcher -->
+      <div class="editor-mode-bar" role="tablist" aria-label="Editor mode">
+        <button type="button" id="tab-mode-mask" class="mode-tab active" role="tab" aria-selected="true">Masks</button>
+        <button type="button" id="tab-mode-crop" class="mode-tab" role="tab" aria-selected="false">Crop</button>
+      </div>
+
+      <!-- Interactive Stage -->
+      <div class="editor-stage-wrap" id="editor-stage-wrap">
+        <div class="editor-stage" id="editor-stage">
+          <img id="editor-image" class="editor-image" alt="Screenshot preview for cropping and masking" draggable="false">
+          <div id="crop-overlay" class="crop-overlay" hidden>
+            <div id="crop-box" class="crop-box">
+              <!-- 8 resize handles: 4 corners + 4 edge midpoints -->
+              <div class="handle corner nw" data-handle="nw" aria-label="Resize crop top-left"></div>
+              <div class="handle corner ne" data-handle="ne" aria-label="Resize crop top-right"></div>
+              <div class="handle corner sw" data-handle="sw" aria-label="Resize crop bottom-left"></div>
+              <div class="handle corner se" data-handle="se" aria-label="Resize crop bottom-right"></div>
+              <div class="handle edge n" data-handle="n" aria-label="Resize crop top edge"></div>
+              <div class="handle edge s" data-handle="s" aria-label="Resize crop bottom edge"></div>
+              <div class="handle edge w" data-handle="w" aria-label="Resize crop left edge"></div>
+              <div class="handle edge e" data-handle="e" aria-label="Resize crop right edge"></div>
+            </div>
+          </div>
+          <div id="masks-layer" class="masks-layer"></div>
+        </div>
+      </div>
+
+      <!-- Contextual Editor Toolbar -->
+      <footer class="editor-footer">
+        <!-- Mask Controls -->
+        <div id="mask-controls" class="editor-controls">
+          <div class="control-row wrap">
+            <button type="button" id="btn-add-rect" class="btn btn-secondary btn-sm">
+              + Rect Mask
+            </button>
+            <button type="button" id="btn-add-circle" class="btn btn-secondary btn-sm">
+              + Circle Mask
+            </button>
+            <button type="button" id="btn-delete-mask" class="btn btn-ghost-danger btn-sm" disabled>
+              Delete Shape
+            </button>
+            <button type="button" id="btn-clear-masks" class="btn btn-ghost btn-sm" disabled>
+              Clear
+            </button>
+          </div>
+
+          <div class="control-row fill-row">
+            <span class="control-label">Fill:</span>
+            <div class="fill-chips" role="radiogroup" aria-label="Mask fill color mode">
+              <button type="button" class="fill-chip active" data-fill-mode="auto">Auto</button>
+              <button type="button" class="fill-chip" data-fill-mode="white">White</button>
+              <button type="button" class="fill-chip" data-fill-mode="dark">Dark</button>
+              <label class="fill-chip custom-chip" title="Pick custom mask color">
+                <input type="color" id="mask-custom-color" value="#202124" aria-label="Custom mask fill color">
+                <span>Custom</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="control-row spread">
+            <button type="button" id="btn-copy-masks-batch" class="btn btn-secondary btn-sm">
+              Copy Masks to Batch
+            </button>
+            <button type="button" id="btn-scan-single" class="btn btn-primary btn-sm">
+              Scan This Image
+            </button>
+          </div>
+        </div>
+
+        <!-- Crop Controls -->
+        <div id="crop-controls" class="editor-controls" hidden>
+          <p class="crop-hint">Drag the box or any corner/edge handle to trim unwanted borders before OCR. Non-destructive — original image is preserved.</p>
+          <div class="control-row spread">
+            <button type="button" id="btn-reset-crop" class="btn btn-secondary btn-sm">Reset Crop</button>
+            <button type="button" id="btn-apply-crop-view" class="btn btn-primary btn-sm">Switch to Masks</button>
+          </div>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Confirmation Dialog -->
+  <div class="modal-backdrop confirm-backdrop" id="confirm-modal" hidden role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <div class="confirm-dialog">
+      <h2 id="confirm-title" class="confirm-title">Are you sure?</h2>
+      <p id="confirm-message" class="confirm-message"></p>
+      <div class="confirm-actions">
+        <button type="button" id="confirm-cancel-btn" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="confirm-ok-btn" class="btn btn-danger">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Scripts (pinned Tesseract.js v5.1.1 cached by sw.js for offline OCR) -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js" defer></script>
+  <script src="./db.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>
