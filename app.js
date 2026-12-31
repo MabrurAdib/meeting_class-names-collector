@@ -29,12 +29,14 @@
     cancelRequested: false,
     saveTimer: null,
     namesSaveTimer: null,
-    swRegistration: null
+    swRegistration: null,
+    autoCropEnabled: true
   };
 
   // DOM Elements
   const el = {
     storageSubtitle: document.getElementById('storage-subtitle'),
+    btnAutocropToggle: document.getElementById('btn-autocrop-toggle'),
     btnOfflineCache: document.getElementById('btn-offline-cache'),
     offlineDot: document.getElementById('offline-dot'),
     offlineLabel: document.getElementById('offline-label'),
@@ -98,6 +100,7 @@
     maskCustomColor: document.getElementById('mask-custom-color'),
     btnCopyMasksBatch: document.getElementById('btn-copy-masks-batch'),
     btnScanSingle: document.getElementById('btn-scan-single'),
+    btnAutoCropSingle: document.getElementById('btn-auto-crop-single'),
     btnResetCrop: document.getElementById('btn-reset-crop'),
     btnApplyCropView: document.getElementById('btn-apply-crop-view'),
 
@@ -288,6 +291,217 @@
     });
   }
 
+  function applyAutoCropUI(enabled) {
+    state.autoCropEnabled = Boolean(enabled);
+    if (!el.btnAutocropToggle) return;
+    el.btnAutocropToggle.classList.toggle('active', state.autoCropEnabled);
+    el.btnAutocropToggle.setAttribute('aria-pressed', String(state.autoCropEnabled));
+    el.btnAutocropToggle.title = state.autoCropEnabled
+      ? 'Auto-crop on upload: ON'
+      : 'Auto-crop on upload: OFF';
+  }
+
+  function pixelLum(r, g, b) {
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+
+  function medianOf(arr) {
+    if (!arr.length) return 0;
+    const sorted = arr.slice().sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  }
+
+  /**
+   * Detects Google Meet Light (M-L), Google Meet Dark (M-D), or Zoom Dark (Z-D)
+   * and returns a non-destructive normalized crop rect around participant names.
+   */
+  async function detectMeetingModeAndCrop(blob) {
+    const img = await loadImageFromBlob(blob);
+    const natW = img.naturalWidth;
+    const natH = img.naturalHeight;
+
+    // Downscale onto a lightweight analysis canvas (fast even on mid-range Android)
+    const maxW = 320;
+    const scale = natW > maxW ? maxW / natW : 1;
+    const aw = Math.max(40, Math.round(natW * scale));
+    const ah = Math.max(60, Math.round(natH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = aw;
+    canvas.height = ah;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, aw, ah);
+    const data = ctx.getImageData(0, 0, aw, ah).data;
+
+    // Release canvas backing store right after pixel read
+    canvas.width = 0;
+    canvas.height = 0;
+
+    const getRGB = (x, y) => {
+      const cx = clamp(x | 0, 0, aw - 1);
+      const cy = clamp(y | 0, 0, ah - 1);
+      const idx = (cy * aw + cx) * 4;
+      return [data[idx], data[idx + 1], data[idx + 2]];
+    };
+    const getLum = (x, y) => {
+      const [r, g, b] = getRGB(x, y);
+      return pixelLum(r, g, b);
+    };
+
+    // 1. Strip pure-black letterbox sidebars (seen on scrolled Zoom screenshots)
+    let ax0 = 0;
+    let ax1 = aw - 1;
+    const yStart = Math.round(ah * 0.10);
+    const yEnd = Math.round(ah * 0.90);
+    const yStep = Math.max(1, Math.round((yEnd - yStart) / 36));
+    const colHasContent = (x) => {
+      let bright = 0;
+      let total = 0;
+      for (let y = yStart; y < yEnd; y += yStep) {
+        if (getLum(x, y) > 15) bright++;
+        total++;
+      }
+      return bright > total * 0.2;
+    };
+    while (ax0 < aw * 0.30 && !colHasContent(ax0)) ax0++;
+    while (ax1 > aw * 0.70 && !colHasContent(ax1)) ax1--;
+    const panelW = Math.max(1, ax1 - ax0 + 1);
+
+    // 2. Sample background luminance signatures to identify M-L / M-D / Z-D
+    const sampleRowMedianLum = (yf, x0f = 0.08, x1f = 0.92) => {
+      const y = Math.round(ah * yf);
+      const vals = [];
+      for (let f = x0f; f <= x1f; f += 0.07) {
+        vals.push(getLum(ax0 + panelW * f, y));
+      }
+      return medianOf(vals);
+    };
+
+    const statusLum = sampleRowMedianLum(0.02, 0.25, 0.75);
+    const headerLum = sampleRowMedianLum(0.075, 0.20, 0.80);
+    const midLeftLum = sampleRowMedianLum(0.50, 0.03, 0.14);
+    const midCenterLum = sampleRowMedianLum(0.65, 0.20, 0.75);
+    const bodyLum = medianOf([midLeftLum, midCenterLum, sampleRowMedianLum(0.45, 0.20, 0.75)]);
+    const botLum = sampleRowMedianLum(0.97, 0.20, 0.80);
+
+    let mode = 'M-L';
+    let isDark = false;
+    if (bodyLum > 160) {
+      mode = 'M-L';
+      isDark = false;
+    } else {
+      isDark = true;
+      // Zoom Dark: pure-black status bar over dark gray header/body, OR darker bottom bar
+      const hasBlackStatusOverGray = statusLum < 8 && Math.max(headerLum, bodyLum) >= 18;
+      const hasDarkerZoomBottom = bodyLum >= 26 && botLum < bodyLum - 4;
+      mode = (hasBlackStatusOverGray || hasDarkerZoomBottom) ? 'Z-D' : 'M-D';
+    }
+
+    // 3. Helper to measure fraction of pixels in a row differing from body background
+    const rowDiffFraction = (yf, x0f = 0.06, x1f = 0.94, threshold = 16) => {
+      const y = Math.round(ah * yf);
+      let diffs = 0;
+      let total = 0;
+      const xStart = Math.round(ax0 + panelW * x0f);
+      const xEnd = Math.round(ax0 + panelW * x1f);
+      for (let x = xStart; x <= xEnd; x += 2) {
+        if (Math.abs(getLum(x, y) - bodyLum) > threshold) diffs++;
+        total++;
+      }
+      return diffs / Math.max(1, total);
+    };
+
+    const panelNormX0 = ax0 / aw;
+    const panelNormW = panelW / aw;
+
+    let cropX = 0;
+    let cropRight = 1;
+    let cropY = 0;
+    let cropBottom = 1;
+
+    if (mode === 'Z-D') {
+      // Zoom Dark Mode (works for normal Z-D and tall scrolling screenshots)
+      cropX = panelNormX0 + panelNormW * 0.125;
+
+      // Right wall: default before mic/camera icons, refined by detecting red/green icon saturation
+      let rightEdgeF = 0.77;
+      for (let f = 0.72; f <= 0.86; f += 0.01) {
+        const x = Math.round(ax0 + panelW * f);
+        let colored = 0;
+        let samples = 0;
+        for (let yf = 0.16; yf <= 0.88; yf += 0.03) {
+          const [r, g, b] = getRGB(x, Math.round(ah * yf));
+          const maxC = Math.max(r, g, b);
+          const minC = Math.min(r, g, b);
+          // Red muted mic/camera or green active mic icon
+          if (maxC - minC > 65 && (r > 130 || g > 130)) colored++;
+          samples++;
+        }
+        if (colored >= Math.max(2, samples * 0.08)) {
+          rightEdgeF = clamp(f - 0.015, 0.755, 0.81);
+          break;
+        }
+      }
+      cropRight = panelNormX0 + panelNormW * rightEdgeF;
+
+      // Top wall: check if lighter rounded Search bar is present between y=10% and 14.5%
+      const searchBandLum = Math.max(
+        sampleRowMedianLum(0.105, 0.18, 0.75),
+        sampleRowMedianLum(0.118, 0.18, 0.75),
+        sampleRowMedianLum(0.130, 0.18, 0.75)
+      );
+      const hasZoomSearchBar = searchBandLum > bodyLum + 10 || rowDiffFraction(0.115, 0.18, 0.75, 14) > 0.45;
+      // Tall scrolling screenshots often shift header slightly lower
+      const isScrolledShot = natH / natW > 2.4 || statusLum < 6 && rowDiffFraction(0.16, 0.12, 0.88, 12) > 0.70;
+      if (isScrolledShot && rowDiffFraction(0.18, 0.12, 0.88, 12) > 0.70) {
+        cropY = 0.195;
+      } else {
+        cropY = hasZoomSearchBar ? 0.145 : 0.11;
+      }
+      cropBottom = 0.935;
+    } else {
+      // Google Meet Light (M-L) and Dark (M-D) share identical layout geometry
+      cropX = panelNormX0 + panelNormW * 0.165;
+      cropRight = panelNormX0 + panelNormW * 0.735;
+
+      // A real Search pill spans ~60-75% width; a participant name row spans less.
+      // M-List (with "Mute everyone") has the Search pill around y=28.5%-32%.
+      // M-L / M-D (without "Mute everyone") have the Search pill around y=18%-22%.
+      const hasLowerSearchPill =
+        rowDiffFraction(0.285, 0.12, 0.74, 6) > 0.55 ||
+        rowDiffFraction(0.300, 0.12, 0.74, 6) > 0.55 ||
+        rowDiffFraction(0.315, 0.12, 0.74, 6) > 0.55;
+
+      const hasUpperSearchPill =
+        rowDiffFraction(0.185, 0.12, 0.74, 6) > 0.45 ||
+        rowDiffFraction(0.200, 0.12, 0.74, 6) > 0.45 ||
+        rowDiffFraction(0.215, 0.12, 0.74, 6) > 0.45;
+
+      if (hasLowerSearchPill) {
+        cropY = 0.39;
+      } else if (hasUpperSearchPill) {
+        cropY = 0.295;
+      } else {
+        // Scrolled screenshot where Search bar & "In call" are scrolled away
+        cropY = 0.165;
+      }
+      cropBottom = 0.955;
+    }
+
+    const crop = withNaturalPx(
+      {
+        x: clamp(cropX, 0, 0.6),
+        y: clamp(cropY, 0, 0.7),
+        w: clamp(cropRight - cropX, 0.2, 1 - cropX),
+        h: clamp(cropBottom - cropY, 0.2, 1 - cropY)
+      },
+      natW,
+      natH
+    );
+
+    return { mode, isDark, crop };
+  }
+
   async function handleFiles(fileList) {
     const files = Array.from(fileList || []).filter((f) => f.type.startsWith('image/'));
     if (!files.length) {
@@ -299,7 +513,19 @@
     for (const file of files) {
       try {
         const dims = await readImageDimensions(file);
-        const defaultCrop = withNaturalPx({ x: 0, y: 0, w: 1, h: 1 }, dims.width, dims.height);
+        let crop = withNaturalPx({ x: 0, y: 0, w: 1, h: 1 }, dims.width, dims.height);
+        let detectedMode = null;
+
+        if (state.autoCropEnabled) {
+          try {
+            const auto = await detectMeetingModeAndCrop(file);
+            crop = auto.crop;
+            detectedMode = auto.mode;
+          } catch (autoErr) {
+            console.warn('Auto-crop fallback to full frame:', autoErr);
+          }
+        }
+
         records.push({
           id: uid('img'),
           name: file.name || `Screenshot ${state.images.length + records.length + 1}`,
@@ -309,7 +535,9 @@
           height: dims.height,
           blob: file,
           createdAt: Date.now() + records.length,
-          crop: defaultCrop,
+          crop,
+          detectedMode,
+          reviewed: false,
           masks: [],
           maskFillMode: 'auto',
           maskFillColor: '#202124',
@@ -332,7 +560,12 @@
     state.images.push(...records);
     renderBatchGrid();
     updateStorageSubtitle();
-    showToast(`Added ${records.length} screenshot${records.length > 1 ? 's' : ''}`, 'success');
+    showToast(
+      state.autoCropEnabled
+        ? `Added & auto-cropped ${records.length} screenshot${records.length > 1 ? 's' : ''}`
+        : `Added ${records.length} screenshot${records.length > 1 ? 's' : ''}`,
+      'success'
+    );
   }
 
   function getThumbUrl(rec) {
@@ -400,11 +633,18 @@
         : 'Pending';
       badges.appendChild(statusBadge);
 
-      if (isCropped(img.crop)) {
-        const cropBadge = document.createElement('span');
-        cropBadge.className = 'badge badge-meta';
-        cropBadge.textContent = 'Cropped';
-        badges.appendChild(cropBadge);
+      if (img.reviewed) {
+        const revBadge = document.createElement('span');
+        revBadge.className = 'badge badge-reviewed';
+        revBadge.textContent = 'Reviewed';
+        badges.appendChild(revBadge);
+      }
+
+      if (img.detectedMode) {
+        const modeBadge = document.createElement('span');
+        modeBadge.className = 'badge badge-meta';
+        modeBadge.textContent = img.detectedMode;
+        badges.appendChild(modeBadge);
       }
 
       if (img.masks && img.masks.length > 0) {
@@ -527,8 +767,13 @@
     el.editorModal.hidden = false;
   }
 
-  async function closeEditor() {
+  async function closeEditor(opts = {}) {
     await flushEditorSave();
+    if (opts && opts.markReviewed && state.editorImageId) {
+      const updated = await MeetDB.updateImage(state.editorImageId, { reviewed: true });
+      const idx = state.images.findIndex((i) => i.id === state.editorImageId);
+      if (idx !== -1) state.images[idx] = updated;
+    }
     el.editorModal.hidden = true;
     state.editorImageId = null;
     state.selectedMaskId = null;
@@ -825,16 +1070,9 @@
     });
   }
 
-  async function renderProcessedCanvas(rec, options) {
-    const img = await loadImageFromBlob(rec.blob);
+  async function renderCropSliceCanvas(img, rec, sx, sy, sw, sh, options, autoInvertFlag) {
     const natW = img.naturalWidth;
     const natH = img.naturalHeight;
-
-    const crop = rec.crop || { x: 0, y: 0, w: 1, h: 1 };
-    const sx = clamp(Math.round(crop.x * natW), 0, natW - 1);
-    const sy = clamp(Math.round(crop.y * natH), 0, natH - 1);
-    const sw = clamp(Math.round(crop.w * natW), 1, natW - sx);
-    const sh = clamp(Math.round(crop.h * natH), 1, natH - sy);
 
     let scale = options.upscale ? 1.5 : 1.0;
     const maxDim = Math.max(sw, sh);
@@ -850,12 +1088,11 @@
     canvas.height = ch;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-    // Draw cropped source image onto offscreen canvas
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, cw, ch);
 
-    // Apply non-destructive mask shapes (coordinates relative to full image, mapped into crop)
+    // Apply non-destructive mask shapes (coordinates relative to full image, mapped into slice)
     const masks = rec.masks || [];
     for (const m of masks) {
       const mx = (m.x * natW - sx) * scale;
@@ -874,8 +1111,10 @@
       ctx.fill();
     }
 
-    // Optional grayscale / invert / contrast enhancement for OCR accuracy
-    if (options.grayscale || options.invert) {
+    // Decide whether to invert this image: Auto-Invert Dark checks actual brightness
+    const shouldInvert = options.invert && autoInvertFlag;
+
+    if (options.grayscale || shouldInvert) {
       const imgData = ctx.getImageData(0, 0, cw, ch);
       const data = imgData.data;
       for (let i = 0; i < data.length; i += 4) {
@@ -887,12 +1126,11 @@
           const lum = 0.299 * r + 0.587 * g + 0.114 * b;
           r = g = b = lum;
         }
-        if (options.invert) {
+        if (shouldInvert) {
           r = 255 - r;
           g = 255 - g;
           b = 255 - b;
         }
-        // Subtle contrast push on grayscale text
         if (options.grayscale) {
           const c = 1.15;
           r = clamp((r - 128) * c + 128, 0, 255);
@@ -907,6 +1145,57 @@
     }
 
     return canvas;
+  }
+
+  function isCroppedRegionDark(img, sx, sy, sw, sh) {
+    const sampleW = 48;
+    const sampleH = 48;
+    const c = document.createElement('canvas');
+    c.width = sampleW;
+    c.height = sampleH;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sampleW, sampleH);
+    const data = ctx.getImageData(0, 0, sampleW, sampleH).data;
+    c.width = 0;
+    c.height = 0;
+
+    let sum = 0;
+    const count = sampleW * sampleH;
+    for (let i = 0; i < data.length; i += 4) {
+      sum += pixelLum(data[i], data[i + 1], data[i + 2]);
+    }
+    return (sum / Math.max(1, count)) < 120;
+  }
+
+  async function buildOcrSlices(rec, options) {
+    const img = await loadImageFromBlob(rec.blob);
+    const natW = img.naturalWidth;
+    const natH = img.naturalHeight;
+
+    const crop = rec.crop || { x: 0, y: 0, w: 1, h: 1 };
+    const sx = clamp(Math.round(crop.x * natW), 0, natW - 1);
+    const sy = clamp(Math.round(crop.y * natH), 0, natH - 1);
+    const sw = clamp(Math.round(crop.w * natW), 1, natW - sx);
+    const sh = clamp(Math.round(crop.h * natH), 1, natH - sy);
+
+    const autoInvertFlag = isCroppedRegionDark(img, sx, sy, sw, sh);
+
+    // Tall scrolling screenshot slicer: keep Zoom long lists crisp without OOM
+    const slices = [];
+    if (sh / sw > 2.2 && sh > 1800) {
+      const stripH = Math.max(900, Math.round(sw * 1.65));
+      const overlap = Math.round(stripH * 0.08);
+      const step = Math.max(400, stripH - overlap);
+      for (let yOff = 0; yOff < sh; yOff += step) {
+        const sliceH = Math.min(stripH, sh - yOff);
+        slices.push({ sx, sy: sy + yOff, sw, sh: sliceH });
+        if (yOff + stripH >= sh) break;
+      }
+    } else {
+      slices.push({ sx, sy, sw, sh });
+    }
+
+    return { img, slices, autoInvertFlag };
   }
 
   /* --------------------------------------------------------------------------
@@ -1089,15 +1378,28 @@
         const rec = targetImages[i];
         setProgress(`Scanning ${i + 1} of ${total}`, (i / total) * 100, `Preparing ${rec.name}…`);
 
-        const canvas = await renderProcessedCanvas(rec, options);
-        const { data } = await worker.recognize(canvas);
+        const { img: decodedImg, slices, autoInvertFlag } = await buildOcrSlices(rec, options);
+        const rawParts = [];
+        for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+          if (state.cancelRequested) break;
+          const sl = slices[sIdx];
+          if (slices.length > 1) {
+            setProgress(
+              `Scanning ${i + 1} of ${total}`,
+              ((i + sIdx / slices.length) / total) * 100,
+              `Reading strip ${sIdx + 1}/${slices.length} of ${rec.name}…`
+            );
+          }
+          const canvas = await renderCropSliceCanvas(decodedImg, rec, sl.sx, sl.sy, sl.sw, sl.sh, options, autoInvertFlag);
+          const { data } = await worker.recognize(canvas);
+          // Immediately release canvas backing store for mobile RAM
+          canvas.width = 0;
+          canvas.height = 0;
+          if (data && data.text) rawParts.push(data.text);
+        }
 
-        // Immediately release canvas backing store for mobile RAM
-        canvas.width = 0;
-        canvas.height = 0;
-
-        const rawText = (data && data.text) || '';
-        const cleanLines = extractCleanLines(rawText);
+        const rawText = rawParts.join('\n');
+        const cleanLines = dedupeNames(extractCleanLines(rawText));
 
         const updated = await MeetDB.updateImage(rec.id, {
           lastOcrText: rawText,
@@ -1257,6 +1559,16 @@
       await MeetDB.setMeta('theme', next);
     });
 
+    // Auto-Crop on upload toggle (minimal header icon)
+    if (el.btnAutocropToggle) {
+      el.btnAutocropToggle.addEventListener('click', async () => {
+        const next = !state.autoCropEnabled;
+        applyAutoCropUI(next);
+        await MeetDB.setMeta('autoCropEnabled', next);
+        showToast(next ? 'Auto-crop on upload: ON' : 'Auto-crop on upload: OFF');
+      });
+    }
+
     // Offline cache pill
     el.btnOfflineCache.addEventListener('click', triggerOcrCache);
 
@@ -1329,8 +1641,8 @@
     });
 
     // Editor controls
-    el.editorCloseBtn.addEventListener('click', closeEditor);
-    el.editorDoneBtn.addEventListener('click', closeEditor);
+    el.editorCloseBtn.addEventListener('click', () => closeEditor({ markReviewed: false }));
+    el.editorDoneBtn.addEventListener('click', () => closeEditor({ markReviewed: true }));
     el.tabModeMask.addEventListener('click', () => setEditorMode('mask'));
     el.tabModeCrop.addEventListener('click', () => setEditorMode('crop'));
     el.btnApplyCropView.addEventListener('click', () => setEditorMode('mask'));
@@ -1388,6 +1700,30 @@
       scheduleEditorSave();
     });
 
+    if (el.btnAutoCropSingle) {
+      el.btnAutoCropSingle.addEventListener('click', async () => {
+        const rec = getEditorRecord();
+        if (!rec) return;
+        try {
+          const auto = await detectMeetingModeAndCrop(rec.blob);
+          state.draftCrop = {
+            x: auto.crop.x,
+            y: auto.crop.y,
+            w: auto.crop.w,
+            h: auto.crop.h
+          };
+          positionRectEl(el.cropBox, state.draftCrop);
+          await MeetDB.updateImage(rec.id, { detectedMode: auto.mode });
+          const idx = state.images.findIndex((i) => i.id === rec.id);
+          if (idx !== -1) state.images[idx].detectedMode = auto.mode;
+          scheduleEditorSave();
+          showToast(`Auto-cropped (${auto.mode})`, 'success');
+        } catch (err) {
+          showToast('Auto-crop failed on this image.', 'error');
+        }
+      });
+    }
+
     el.btnResetCrop.addEventListener('click', () => {
       state.draftCrop = { x: 0, y: 0, w: 1, h: 1 };
       positionRectEl(el.cropBox, state.draftCrop);
@@ -1434,6 +1770,10 @@
         const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
         applyTheme(prefersDark ? 'dark' : 'light');
       }
+
+      // Load Auto-Crop preference (enabled by default in v2)
+      const savedAutoCrop = await MeetDB.getMeta('autoCropEnabled', true);
+      applyAutoCropUI(savedAutoCrop !== false);
 
       // Load OCR toggles
       const savedOpts = await MeetDB.getMeta('ocrOptions', null);

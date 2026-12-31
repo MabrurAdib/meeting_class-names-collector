@@ -1,7 +1,7 @@
 /* MeetNames OCR - Service Worker (flat-root structure) */
 'use strict';
 
-const APP_CACHE = 'meetnames-app-shell-v1';
+const APP_CACHE = 'meetnames-app-shell-v2';
 const OCR_CACHE = 'meetnames-ocr-assets-v1';
 
 const APP_SHELL_FILES = [

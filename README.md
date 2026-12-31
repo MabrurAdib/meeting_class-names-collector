@@ -1,5 +1,17 @@
 # MeetNames OCR — Offline Participant Name Extractor (PWA)
 
+## What's New in v2
+
+- **Smart 3-Mode Auto-Crop (Enabled by Default):** Automatically detects **Google Meet Light (`M-L`)**, **Google Meet Dark (`M-D`)**, and **Zoom Dark (`Z-D`)** screenshots on upload and trims out status bars, headers (`People / Info / Tools`, `Mute everyone`, `Search`, `"In call"`, `Participants (N)`), left profile avatars, right mic/camera/`⋮` icons, bottom bars (`Invite / Mute all / ...`, phone gesture bar), and pure-black side letterboxes on scrolled Zoom shots.
+- **Minimal Auto-Crop Toggle Icon:** A compact crop-frame toggle button in the top header lets you switch Auto-Crop on upload **ON/OFF** with one tap (saved in IndexedDB). You can also tap **Auto-Crop** inside any screenshot's **Crop** tab.
+- **`Reviewed` Tag (Replacing `Cropped`):** Every newly uploaded screenshot starts unreviewed (`reviewed: false`). Once you open it in the editor and tap **Done**, the thumbnail displays a **`Reviewed`** badge (with a subtle detected mode badge like `M-L`, `M-D`, or `Z-D`).
+- **Auto-Invert Dark Mode:** Enabled by default so mixed batches containing both Google Meet Light and Zoom/Meet Dark screenshots are automatically detected and inverted to dark-on-light text before OCR.
+- **Tall Scrolling Screenshot Slicer:** Long scrolling Zoom screenshots are automatically split into overlapping horizontal strips during OCR so small names stay razor-sharp without causing memory spikes on mid-range Android phones.
+- **Service Worker Cache `v2`:** App shell cache bumped to `meetnames-app-shell-v2` so installed PWAs pick up updates cleanly while reusing the already-cached Tesseract OCR engine (`meetnames-ocr-assets-v1`).
+- **Combined Requirements Spec:** Added [`requirement_ss_ocr.md`](./requirement_ss_ocr.md) summarizing all v1 and v2 requirements.
+
+---
+
 A smartphone-friendly, offline-capable Progressive Web App (PWA) built with vanilla HTML, CSS, and JavaScript. Upload multiple Zoom or Google Meet participant screenshots, non-destructively crop borders and mask avatars/icons, run sequential local OCR with **Tesseract.js**, and compile unique participant names into an editable list ready to copy.
 
 ## Flat File Structure (No Subfolders)

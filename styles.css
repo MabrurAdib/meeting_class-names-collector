@@ -236,6 +236,21 @@ body {
   background: var(--bg-subtle);
 }
 
+.autocrop-toggle {
+  color: var(--text-soft);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  width: 38px;
+  height: 36px;
+  border-radius: var(--radius-pill);
+}
+
+.autocrop-toggle.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
 /* Main Content */
 .main-content {
   width: 100%;
@@ -685,6 +700,11 @@ body {
 .badge-meta {
   background: rgba(255, 255, 255, 0.88);
   color: #102027;
+}
+
+.badge-reviewed {
+  background: rgba(15, 92, 110, 0.92);
+  color: #ffffff;
 }
 
 .shot-body {

@@ -26,6 +26,12 @@
       </div>
 
       <div class="top-actions">
+        <button type="button" id="btn-autocrop-toggle" class="icon-btn autocrop-toggle active" aria-pressed="true" aria-label="Toggle auto-crop on upload" title="Auto-crop on upload: ON">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 2v14a2 2 0 0 0 2 2h14"/>
+            <path d="M18 22V8a2 2 0 0 0-2-2H2"/>
+          </svg>
+        </button>
         <button type="button" id="btn-offline-cache" class="status-pill" aria-label="Offline OCR cache status" title="Tap to cache OCR engine for offline use">
           <span class="status-dot" id="offline-dot"></span>
           <span id="offline-label">Cache OCR</span>
@@ -87,9 +93,9 @@
             <span class="chip-label">Upscale 1.5×</span>
           </label>
           <label class="toggle-chip">
-            <input type="checkbox" id="opt-invert">
+            <input type="checkbox" id="opt-invert" checked>
             <span class="chip-track" aria-hidden="true"></span>
-            <span class="chip-label">Invert Dark Mode</span>
+            <span class="chip-label">Auto-Invert Dark</span>
           </label>
         </div>
 
@@ -288,9 +294,12 @@
 
         <!-- Crop Controls -->
         <div id="crop-controls" class="editor-controls" hidden>
-          <p class="crop-hint">Drag the box or any corner/edge handle to trim unwanted borders before OCR. Non-destructive — original image is preserved.</p>
+          <p class="crop-hint">Drag the box or any handle to trim borders, or tap Auto-Crop for Google Meet (Light/Dark) and Zoom (Dark). Tap Done to mark Reviewed.</p>
           <div class="control-row spread">
-            <button type="button" id="btn-reset-crop" class="btn btn-secondary btn-sm">Reset Crop</button>
+            <div class="control-row">
+              <button type="button" id="btn-auto-crop-single" class="btn btn-secondary btn-sm">Auto-Crop</button>
+              <button type="button" id="btn-reset-crop" class="btn btn-ghost btn-sm">Reset</button>
+            </div>
             <button type="button" id="btn-apply-crop-view" class="btn btn-primary btn-sm">Switch to Masks</button>
           </div>
         </div>
